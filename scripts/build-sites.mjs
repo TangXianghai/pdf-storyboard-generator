@@ -48,7 +48,7 @@ const html = String.raw`<!doctype html>
   <main>
     <section class="hero">
       <h1>PDF 故事分镜图片生成器</h1>
-      <p class="muted">上传 PDF 后先分析故事内容，系统会建议片段数量；你可以修改数量，再生成连续、清晰的故事图片。线上版在浏览器本地处理文件，不上传 PDF。</p>
+      <p class="muted">上传 PDF 后先分析故事内容，系统会建议片段数量；你可以修改数量，再生成连续、清晰的故事图片。线上版在浏览器本地处理文件，不上传 PDF；扫描版 PDF 会自动尝试 OCR。</p>
     </section>
     <section class="panel">
       <label for="pdf">故事 PDF</label>
@@ -94,6 +94,7 @@ const html = String.raw`<!doctype html>
   </main>
   <script type="module">
     import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.296/build/pdf.mjs";
+    import { createWorker } from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm";
     import JSZip from "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm";
 
     pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.296/build/pdf.worker.mjs";
@@ -120,19 +121,17 @@ const html = String.raw`<!doctype html>
       const file = $("pdf").files?.[0];
       if (!file) return;
       hideError();
+      $("analyze").disabled = true;
       setStatus("正在提取 PDF 文本并建议故事片段数量...");
       try {
         const data = new Uint8Array(await file.arrayBuffer());
         const pdf = await pdfjsLib.getDocument({ data, useSystemFonts: true }).promise;
-        const pages = [];
-        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-          const page = await pdf.getPage(pageNumber);
-          const content = await page.getTextContent();
-          const pageText = content.items.map((item) => item.str || "").join(" ").trim();
-          if (pageText) pages.push("[第 " + pageNumber + " 页]\n" + pageText);
+        let text = await extractPdfTextLayer(pdf);
+        if (!text) {
+          setStatus("未发现 PDF 文本层，正在对扫描页面做 OCR...");
+          text = await ocrPdfPages(pdf);
         }
-        const text = normalizeText(pages.join("\n\n"));
-        if (!text) throw new Error("未能从 PDF 中提取文本。若这是扫描版 PDF，请先 OCR 后上传，或使用带文本层的 PDF。");
+        if (!text) throw new Error("未能从 PDF 中提取文本，自动 OCR 也没有识别到足够正文。请确认 PDF 页面清晰，或上传带文本层的 PDF。");
         state.fileName = file.name;
         state.text = text;
         const suggestion = suggestSceneCount(text);
@@ -143,7 +142,49 @@ const html = String.raw`<!doctype html>
       } catch (error) {
         setStatus("");
         showError(error.message || String(error));
+      } finally {
+        $("analyze").disabled = !$("pdf").files?.[0];
       }
+    }
+
+    async function extractPdfTextLayer(pdf) {
+      const pages = [];
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+        const page = await pdf.getPage(pageNumber);
+        const content = await page.getTextContent();
+        const pageText = content.items.map((item) => item.str || "").join(" ").trim();
+        if (pageText) pages.push("[第 " + pageNumber + " 页]\n" + pageText);
+      }
+      return normalizeText(pages.join("\n\n"));
+    }
+
+    async function ocrPdfPages(pdf) {
+      const pageLimit = Math.min(pdf.numPages, 20);
+      let worker;
+      try {
+        worker = await createWorker("chi_sim+eng");
+      } catch (error) {
+        worker = await createWorker("eng");
+      }
+      const chunks = [];
+      try {
+        for (let pageNumber = 1; pageNumber <= pageLimit; pageNumber += 1) {
+          setStatus("正在 OCR 第 " + pageNumber + " / " + pageLimit + " 页...");
+          const page = await pdf.getPage(pageNumber);
+          const viewport = page.getViewport({ scale: 2 });
+          const canvas = document.createElement("canvas");
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          canvas.width = Math.floor(viewport.width);
+          canvas.height = Math.floor(viewport.height);
+          await page.render({ canvasContext: context, viewport }).promise;
+          const result = await worker.recognize(canvas);
+          const pageText = normalizeText(result?.data?.text || "");
+          if (pageText) chunks.push("[第 " + pageNumber + " 页 OCR]\n" + pageText);
+        }
+      } finally {
+        await worker.terminate();
+      }
+      return normalizeText(chunks.join("\n\n"));
     }
 
     function splitStoryUnits(text) {
