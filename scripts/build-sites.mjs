@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const serverDir = join(root, "dist", "server");
+const docsDir = join(root, "docs");
 mkdirSync(serverDir, { recursive: true });
+mkdirSync(docsDir, { recursive: true });
 
 const html = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -417,4 +419,7 @@ export default {
 `;
 
 writeFileSync(join(serverDir, "index.js"), worker);
+writeFileSync(join(docsDir, "index.html"), html);
+writeFileSync(join(docsDir, ".nojekyll"), "");
 console.log(join(serverDir, "index.js"));
+console.log(join(docsDir, "index.html"));
