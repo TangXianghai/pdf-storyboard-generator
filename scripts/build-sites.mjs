@@ -43,39 +43,44 @@ const html = String.raw`<!doctype html>
     .row { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
     .check { display:flex; align-items:center; gap:8px; }
     .check input { width:auto; }
+    .suggestion { margin:10px 0 18px; border-left:4px solid var(--accent); border-radius:4px; padding:10px 12px; background:#edf8f3; color:#155f46; font-weight:700; }
+    .compact-note { margin:6px 0 14px; }
     @media (max-width:720px) { .row { grid-template-columns:1fr; } h1 { font-size:28px; } }
   </style>
 </head>
 <body>
   <main>
     <section class="hero">
-      <h1>PDF 故事分镜图片生成器</h1>
-      <p class="muted">上传 PDF 后先分析故事内容，系统会建议片段数量；你可以修改数量，再生成连续、清晰的故事图片。线上版在浏览器本地处理文件，不上传 PDF；扫描版 PDF 会自动尝试 OCR。</p>
+      <h1>PDF 故事片段图片生成器</h1>
+      <p class="muted">上传故事 PDF，自动拆成连续分镜，并生成清晰 PNG。扫描版 PDF 会自动尝试 OCR；文件只在当前浏览器中处理。</p>
     </section>
     <section class="panel">
-      <label for="pdf">故事 PDF</label>
+      <label for="pdf">请上传PDF文件</label>
       <input id="pdf" type="file" accept="application/pdf">
-      <div class="actions"><button id="analyze" disabled>分析 PDF</button></div>
-    </section>
-    <section id="settings" class="panel" hidden>
-      <div class="topbar">
-        <div>
-          <h2>生成设置</h2>
-          <p id="reason" class="muted"></p>
-        </div>
-      </div>
-      <div class="row">
-        <div>
-          <label for="sceneCount">故事片段数量</label>
-          <input id="sceneCount" type="number" min="1" max="20" value="6">
-        </div>
-        <div>
-          <label for="style">统一画风</label>
-          <input id="style" value="统一绘本插画风格，清晰细腻，角色比例稳定，柔和电影感光线，画面干净，无文字、无水印">
-        </div>
-      </div>
-      <p class="muted">当前公开部署默认生成清晰本地分镜 PNG。需要 Qwen 分镜或 Qwen-Image 正式生图时，可在私有服务端部署版本中配置 DashScope API Key。</p>
-      <div class="actions"><button id="generate">生成图片</button></div>
+
+      <label for="sceneCount">故事片段数量</label>
+      <input id="sceneCount" type="number" min="1" max="60" placeholder="选择 PDF 后自动生成" disabled>
+      <p id="reason" class="suggestion">选择 PDF 后自动分析故事内容；系统会把连续句段合并为适合单幅表现的视觉片段，建议值可以直接修改。</p>
+
+      <label for="style">统一画风</label>
+      <textarea id="style">统一绘本插画风格，清晰细腻，角色比例稳定，柔和电影感光线，高分辨率，画面干净，适合教学、课件使用，图片上可以标注简洁关键词。</textarea>
+
+      <label for="aspectRatio">画幅比例说明</label>
+      <input id="aspectRatio" value="16:9">
+
+      <label class="check"><input type="checkbox" disabled>使用 Qwen3.6-plus 优化故事分镜</label>
+      <p class="muted compact-note">ChatGPT Sites 公开版尚未连接服务端 API Key，当前使用浏览器本地规则分镜。</p>
+
+      <label class="check"><input type="checkbox" disabled>使用图片 API 生成正式 AI 插画</label>
+      <p class="muted compact-note">当前生成本地清晰分镜预览 PNG；正式 Qwen-Image 生图将在服务端密钥接入后启用。</p>
+
+      <label for="provider">正式生图接口</label>
+      <select id="provider" disabled><option>DashScope / Qwen-Image（尚未接入）</option></select>
+
+      <label for="imageDelay">生图请求间隔秒数</label>
+      <input id="imageDelay" type="number" value="30" disabled>
+
+      <div class="actions"><button id="generate" disabled>开始生成</button></div>
     </section>
     <p id="status" class="status"></p>
     <section id="error" class="panel error" hidden></section>
@@ -86,7 +91,8 @@ const html = String.raw`<!doctype html>
           <p id="completeText" class="muted"></p>
         </div>
         <div class="actions">
-          <button id="zip">下载全部 ZIP</button>
+          <button id="toggleDetails">展示详细信息</button>
+          <button id="zip">打包下载全部图片</button>
           <button id="md">下载 storyboard.md</button>
           <button id="json">下载 manifest.json</button>
         </div>
@@ -104,15 +110,12 @@ const html = String.raw`<!doctype html>
     const $ = (id) => document.getElementById(id);
     const state = { fileName: "", text: "", manifest: null, markdown: "" };
 
-    $("pdf").addEventListener("change", () => {
-      $("analyze").disabled = !$("pdf").files?.[0];
-      hideError();
-    });
-    $("analyze").addEventListener("click", analyzePdf);
+    $("pdf").addEventListener("change", analyzePdf);
     $("generate").addEventListener("click", generate);
     $("zip").addEventListener("click", downloadZip);
     $("md").addEventListener("click", () => downloadBlob("storyboard.md", state.markdown, "text/markdown;charset=utf-8"));
     $("json").addEventListener("click", () => downloadBlob("manifest.json", JSON.stringify(state.manifest, null, 2), "application/json;charset=utf-8"));
+    $("toggleDetails").addEventListener("click", toggleDetails);
 
     function setStatus(text) { $("status").textContent = text || ""; }
     function showError(text) { $("error").hidden = false; $("error").textContent = text; }
@@ -123,7 +126,8 @@ const html = String.raw`<!doctype html>
       const file = $("pdf").files?.[0];
       if (!file) return;
       hideError();
-      $("analyze").disabled = true;
+      $("sceneCount").disabled = true;
+      $("generate").disabled = true;
       setStatus("正在提取 PDF 文本并建议故事片段数量...");
       try {
         const data = new Uint8Array(await file.arrayBuffer());
@@ -139,13 +143,12 @@ const html = String.raw`<!doctype html>
         const suggestion = suggestSceneCount(text);
         $("sceneCount").value = suggestion.suggestedSceneCount;
         $("reason").textContent = suggestion.reason;
-        $("settings").hidden = false;
+        $("sceneCount").disabled = false;
+        $("generate").disabled = false;
         setStatus(suggestion.reason);
       } catch (error) {
         setStatus("");
         showError(error.message || String(error));
-      } finally {
-        $("analyze").disabled = !$("pdf").files?.[0];
       }
     }
 
@@ -333,6 +336,8 @@ const html = String.raw`<!doctype html>
 
     async function generate() {
       hideError();
+      $("generate").disabled = true;
+      $("generate").textContent = "图片生成中...";
       setStatus("正在生成故事分镜和图片...");
       try {
         const count = Number($("sceneCount").value || 2);
@@ -347,6 +352,9 @@ const html = String.raw`<!doctype html>
       } catch (error) {
         setStatus("");
         showError(error.message || String(error));
+      } finally {
+        $("generate").disabled = false;
+        $("generate").textContent = "开始生成";
       }
     }
 
@@ -363,10 +371,16 @@ const html = String.raw`<!doctype html>
       for (const scene of manifest.scenes) {
         const article = document.createElement("article");
         article.className = "scene";
-        article.innerHTML = '<img alt="' + scene.title + '" src="' + scene.imageDataUrl + '"><h3>' + scene.title + '</h3><p>' + escapeHtml(scene.summary) + '</p><p class="muted">' + escapeHtml(scene.continuity_note) + '</p><div class="actions"><button type="button">下载 PNG</button></div><details><summary>查看图片 Prompt</summary><pre>' + escapeHtml(scene.prompt) + '</pre></details>';
+        article.innerHTML = '<img alt="' + scene.title + '" src="' + scene.imageDataUrl + '"><h3>' + scene.title + '</h3><p>' + escapeHtml(scene.summary) + '</p><div class="scene-details" hidden><p class="muted">' + escapeHtml(scene.continuity_note) + '</p><details><summary>查看图片 Prompt</summary><pre>' + escapeHtml(scene.prompt) + '</pre></details></div><div class="actions"><button type="button">单独下载 PNG</button></div>';
         article.querySelector("button").addEventListener("click", () => downloadDataUrl(scene.fileName, scene.imageDataUrl));
         $("grid").append(article);
       }
+    }
+
+    function toggleDetails() {
+      const shouldShow = $("toggleDetails").textContent === "展示详细信息";
+      document.querySelectorAll(".scene-details").forEach((item) => { item.hidden = !shouldShow; });
+      $("toggleDetails").textContent = shouldShow ? "隐藏详细信息" : "展示详细信息";
     }
 
     function escapeHtml(text) {
@@ -388,13 +402,11 @@ const html = String.raw`<!doctype html>
     async function downloadZip() {
       if (!state.manifest) return;
       const zip = new JSZip();
-      zip.file("storyboard.md", state.markdown);
-      zip.file("manifest.json", JSON.stringify(state.manifest, null, 2));
       for (const scene of state.manifest.scenes) zip.file(scene.fileName, scene.imageDataUrl.split(",")[1], { base64: true });
       const blob = await zip.generateAsync({ type: "blob" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = url; link.download = "pdf-storyboard.zip"; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+      link.href = url; link.download = "all-story-images.zip"; document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
     }
   </script>
 </body>
