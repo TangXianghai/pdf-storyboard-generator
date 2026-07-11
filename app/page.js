@@ -33,8 +33,8 @@ export default function HomePage() {
   const [analysis, setAnalysis] = useState(null);
   const [sceneCount, setSceneCount] = useState(6);
   const [style, setStyle] = useState(DEFAULT_STYLE);
-  const [useQwenStory, setUseQwenStory] = useState(false);
-  const [useDashScopeImages, setUseDashScopeImages] = useState(false);
+  const [useQwenStory, setUseQwenStory] = useState(true);
+  const [useDashScopeImages, setUseDashScopeImages] = useState(true);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
